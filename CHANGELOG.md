@@ -2,7 +2,7 @@
 
 ## 2.2.0 — 2026-12-06
 
-- `cloud chat ask` waits for long answers. The server answers `IN_PROGRESS` after about 25 seconds and keeps generating; earlier versions printed a blank line. `--wait SECONDS` sets how long to wait (default 300; `0` returns at once). Exit code 2 when the answer failed or did not arrive in time.
+- `cloud chat ask` waits for long answers. The server answers `IN_PROGRESS` after about 25 seconds and keeps generating; earlier versions printed a blank line. `--wait SECONDS` sets how long to wait (default 300; `0` does not wait after those 25 seconds). Exit code 2 when the answer failed or did not arrive in time.
 - New `cloud chat answer CONVERSATION_ID`: read the answer to the last question of a conversation, at no extra quota.
 - `ragfly login` supports two-step verification: it asks for the code of your authenticator app (or takes `--code`) and stores the verified session. Earlier versions said "Logged in" and stored a session the server refused. An administrator account without two-step verification is told to turn it on or use an API key.
 - New `cloud answering-guide [--module regulation --country CL] [--workspace W]`: how to answer from a corpus with your own model after `cloud search`.

@@ -940,7 +940,7 @@ def cloud_chat():
 ANSWER_POLL_SECONDS = 3
 WAIT_OPTION = click.option(
     "--wait", "wait", type=click.IntRange(min=0), default=300, show_default=True, metavar="SECONDS",
-    help="How long to wait for an answer that is still being generated. 0: do not wait")
+    help="How long to wait for an answer that is still being generated. 0: end after the server's first 25 s")
 
 
 def _wait_for_answer(data: dict, wait: int) -> dict:
