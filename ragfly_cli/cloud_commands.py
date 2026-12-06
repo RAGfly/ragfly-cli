@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -37,9 +37,10 @@ TOKEN_ENV_VARS = ("RAGFLY_API_KEY", "RAGFLY_TOKEN")
 class CloudError(Exception):
     """Network or cloud API error."""
 
-    def __init__(self, mensaje: str, exit_code: int = 2):
+    def __init__(self, mensaje: str, exit_code: int = 2, status: int | None = None):
         super().__init__(mensaje)
         self.exit_code = exit_code
+        self.status = status  # HTTP status, when the server answered
 
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
@@ -151,8 +152,15 @@ def _mensaje_de_error(response: httpx.Response) -> str:
 def _manejar_http_error(e: httpx.HTTPStatusError) -> None:
     status = e.response.status_code
     mensaje = _mensaje_de_error(e.response)
+    if e.response.headers.get("X-MFA-Enrollment-Required"):
+        raise CloudError(
+            "This account manages an organization, so its session needs two-step verification. Turn it on in your "
+            "profile at app.ragfly.ai and run `ragfly login` again, or use an API key (RAGFLY_API_KEY).", exit_code=1)
+    if e.response.headers.get("X-MFA-Required"):
+        raise CloudError("This session has not passed two-step verification. Run `ragfly login` again.", exit_code=1)
     if status == 401:
-        raise CloudError(f"Not authenticated: {mensaje}. Run `ragfly login` or check RAGFLY_API_KEY.", exit_code=1)
+        raise CloudError(f"Not authenticated: {mensaje}. Run `ragfly login` or check RAGFLY_API_KEY.", exit_code=1,
+                         status=status)
     if status == 403:
         raise CloudError(f"Forbidden: {mensaje}", exit_code=1)
     if status == 404:
@@ -164,8 +172,30 @@ def _manejar_http_error(e: httpx.HTTPStatusError) -> None:
 
 # ── Login ────────────────────────────────────────────────────────────────────
 
-def login(email: str, password: str) -> dict:
-    """Authenticate a person against /auth/login and store the session."""
+def _verificar_dos_pasos(data: dict, pedir_codigo: Callable[[], str], intentos: int) -> dict:
+    """Trade the first-step token for a verified session: challenge + the code of the authenticator app.
+    Until then the server refuses that token everywhere else, so it is never stored."""
+    token = data.get("access_token") or ""
+    while True:
+        codigo = pedir_codigo().replace(" ", "")
+        intentos -= 1
+        try:
+            desafio = cloud_request("POST", "/auth/mfa/challenge", body={"factor_id": data.get("factor_id")}, token=token)
+            return cloud_request("POST", "/auth/mfa/verify", token=token, body={
+                "factor_id": desafio["factor_id"], "challenge_id": desafio["challenge_id"], "code": codigo})
+        except CloudError as e:
+            if e.status == 401 and intentos > 0:
+                continue
+            if e.status == 401:
+                raise CloudError("The verification code is not valid or has expired.", exit_code=1)
+            raise
+
+
+def login(email: str, password: str, pedir_codigo: Callable[[], str] | None = None, intentos: int = 1) -> dict:
+    """Authenticate a person against /auth/login and store the session.
+
+    `pedir_codigo` returns the code of the authenticator app; it is called only when the account has two-step
+    verification, up to `intentos` times."""
     try:
         r = httpx.post(f"{CLOUD_URL}/auth/login", json={"email": email, "password": password},
                        headers=CLIENT_HEADER, timeout=30)
@@ -181,6 +211,11 @@ def login(email: str, password: str) -> dict:
     token = data.get("access_token") or data.get("token", "")
     if not token:
         raise CloudError("The server did not return a token.", exit_code=2)
+    if data.get("mfa_required"):
+        if pedir_codigo is None:
+            raise CloudError("This account has two-step verification: a code is required.", exit_code=1)
+        data = _verificar_dos_pasos(data, pedir_codigo, intentos)
+        token = data["access_token"]
     try:
         guardar_credenciales(token, email, data.get("expires_in", 3600))
     except keyring_store.KeyringStoreError:

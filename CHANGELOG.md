@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 — 2026-12-06
 
+- `cloud chat ask` waits for long answers. The server answers `IN_PROGRESS` after about 25 seconds and keeps generating; earlier versions printed a blank line. `--wait SECONDS` sets how long to wait (default 300; `0` returns at once). Exit code 2 when the answer failed or did not arrive in time.
+- New `cloud chat answer CONVERSATION_ID`: read the answer to the last question of a conversation, at no extra quota.
+- `ragfly login` supports two-step verification: it asks for the code of your authenticator app (or takes `--code`) and stores the verified session. Earlier versions said "Logged in" and stored a session the server refused. An administrator account without two-step verification is told to turn it on or use an API key.
+- New `cloud answering-guide [--module regulation --country CL] [--workspace W]`: how to answer from a corpus with your own model after `cloud search`.
+- New `cloud document ingest URL` and `cloud document ingest-status PROCESS_CODE`: ingest one document from its public HTTPS URL.
+- New `cloud collection from-search QUERY`: keep the candidates of a search as a collection.
+- `cloud search` shows the validity of each document when the corpus has it, and waits up to 190 seconds on a large corpus.
 - `ragfly cloud search` and `ragfly cloud chat ask` take `--module regulation --country CL [--workspace W] [--area A]` to read a published corpus instead of your documents; the conversation of an ask stays bound to it. Usage stays in your organization.
 - New `ragfly cloud destinations`: published corpora, their regulatory areas, and whether your organization may read them. Requires a RAGfly Cloud that serves `GET /v1/destinations`.
 

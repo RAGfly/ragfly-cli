@@ -7,7 +7,7 @@ from ragfly_cli.cli import app
 
 def test_login_summary_reads_the_public_session(monkeypatch):
     internal = {"access_token": "jwt.a.b", "grupo_activo": "OLD-G", "entidad_activa": "OLD-E"}
-    monkeypatch.setattr(cloud_commands, "login", lambda email, password: internal)
+    monkeypatch.setattr(cloud_commands, "login", lambda email, password, *_, **__: internal)
     calls = []
 
     def fake_request(method, path, params=None, body=None, token=None, timeout=None):
@@ -23,7 +23,7 @@ def test_login_summary_reads_the_public_session(monkeypatch):
 
 
 def test_login_summary_survives_an_unreachable_session(monkeypatch):
-    monkeypatch.setattr(cloud_commands, "login", lambda email, password: {"access_token": "jwt.a.b"})
+    monkeypatch.setattr(cloud_commands, "login", lambda email, password, *_, **__: {"access_token": "jwt.a.b"})
 
     def failing(*args, **kwargs):
         raise cloud_commands.CloudError("down", exit_code=2)

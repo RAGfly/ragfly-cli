@@ -26,6 +26,10 @@ ragfly login
 export RAGFLY_API_KEY=rf_xxxxxxxxxx
 ```
 
+If your account has two-step verification, `ragfly login` asks for the code of your
+authenticator app. An account that manages an organization needs it to use a session;
+an API key does not.
+
 `cloud group` and `cloud api-key` manage a person's session and credentials: they
 need `ragfly login`, and the server refuses them for an API key.
 
@@ -60,16 +64,18 @@ ragfly
     ├── location       list
     ├── group          list | switch | clear      (signed-in person)
     ├── api-key        create | list | revoke     (signed-in person)
-    ├── document       list | show | edges
-    ├── collection     list | show | compose | read | refresh | save
+    ├── document       list | show | edges | ingest | ingest-status
+    ├── collection     list | show | from-search | compose | read | refresh | save
     ├── queue          show | runs
     ├── skill          list | show | run
     ├── catalog
     ├── document-type  list
     ├── characteristic list
     ├── function       show
+    ├── destinations
+    ├── answering-guide
     ├── search
-    ├── chat           ask
+    ├── chat           ask | answer
     ├── agent          context | tool
     ├── usage
     ├── conversation   list | delete
@@ -99,6 +105,33 @@ ragfly cloud skill run SUMMARIZE_DOCUMENT --collection 12
 ragfly cloud search "Q1 revenue"
 ragfly cloud search "statements" --filter @filter.json --collection 12
 ragfly cloud chat ask "How do I release the workspace of my key?" --mode help
+```
+
+### Long answers
+
+`cloud chat ask` waits up to 300 seconds for an answer (`--wait`). If it does not arrive
+in time, the exit code is 2 and you read it later, at no extra quota:
+
+```bash
+ragfly cloud chat ask "Compare the two contracts" --wait 60
+ragfly cloud chat answer 2121
+```
+
+### Published corpora
+
+```bash
+ragfly cloud destinations                                            # what you can read
+ragfly cloud answering-guide --module regulation --country CL        # give it to your own model
+ragfly cloud search "board quorum" --module regulation --country CL -o json
+ragfly cloud chat ask "What quorum does a board need?" --module regulation --country CL
+```
+
+### Documents from a public URL, and a search kept as a collection
+
+```bash
+ragfly cloud document ingest https://example.com/manual.pdf
+ragfly cloud document ingest-status PROCESS_CODE
+ragfly cloud collection from-search "lease contracts" --name "Leases"
 ```
 
 Full reference: <https://api.ragfly.ai/docs>.

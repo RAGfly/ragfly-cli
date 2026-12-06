@@ -11,12 +11,16 @@ Commands:
   ragfly cloud me
   ragfly cloud group         list | switch | clear      (signed-in person only)
   ragfly cloud api-key       create | list | revoke     (signed-in person only)
-  ragfly cloud document      list | show | edges
-  ragfly cloud workspace     set
-  ragfly cloud collection    list | show | compose | read | refresh | save
+  ragfly cloud document      list | show | edges | ingest | ingest-status
+  ragfly cloud workspace     set | unset
+  ragfly cloud area          set | list
+  ragfly cloud location      list
+  ragfly cloud collection    list | show | from-search | compose | read | refresh | save
   ragfly cloud queue         show | runs
   ragfly cloud skill         list | show | run
-  ragfly cloud catalog | function show | search | chat ask
+  ragfly cloud catalog | document-type list | characteristic list | function show
+  ragfly cloud destinations | answering-guide | search
+  ragfly cloud chat          ask | answer
   ragfly cloud agent         context | tool
   ragfly cloud usage
   ragfly cloud conversation  list | delete
@@ -33,6 +37,8 @@ placed before the subcommand: `ragfly -v cloud document list`.
 
 import json
 import sys
+import time
+import uuid
 from pathlib import Path
 from urllib.parse import quote
 
@@ -131,13 +137,17 @@ def _json_argument(value: str, option: str) -> dict:
     return parsed
 
 
-def _v1(method: str, path: str, *, params: dict | None = None, body=None):
+# A search over a large corpus may take the server up to 180 s: give up after it, not before.
+SEARCH_TIMEOUT = 190
+
+
+def _v1(method: str, path: str, *, params: dict | None = None, body=None, timeout: int | None = None):
     """Call a `/v1` route with uniform error handling (exits on failure)."""
     from .cloud_commands import cloud_request
     from .oop import CliCommand
 
     clean = {k: v for k, v in (params or {}).items() if v is not None} or None
-    return CliCommand().protegido(cloud_request, method, path, params=clean, body=body)
+    return CliCommand().protegido(cloud_request, method, path, params=clean, body=body, timeout=timeout)
 
 
 def _segment(value) -> str:
@@ -159,7 +169,8 @@ def app(verbose: bool):
 @app.command()
 @click.option("--email", "-e", default=None, help="Email (for non-interactive use)")
 @click.option("--password-stdin", is_flag=True, help="Read the password from stdin")
-def login(email: str | None, password_stdin: bool):
+@click.option("--code", default=None, help="Two-step verification code (asked for when the account needs it)")
+def login(email: str | None, password_stdin: bool, code: str | None):
     """Authenticate a person against the cloud and store the session."""
     from .cloud_commands import CloudError, login as _login
 
@@ -171,7 +182,7 @@ def login(email: str | None, password_stdin: bool):
     console.print()
     console.print("[dim]  Connecting...[/dim]", end="")
     try:
-        data = _login(email, password)
+        data = _login(email, password, lambda: code or click.prompt("\n  Verification code"), intentos=1 if code else 3)
     except CloudError as e:
         console.print()
         err_console.print(f"[red]✗ {e}[/red]")
@@ -184,6 +195,10 @@ def login(email: str | None, password_stdin: bool):
     try:
         from .cloud_commands import cloud_request
         sesion = cloud_request("GET", "/v1/session", token=data.get("access_token") or data.get("token"), timeout=15) or {}
+    except CloudError as e:
+        sesion = {}
+        if e.exit_code == 1:  # the server refuses this session: say so now, not at the next command
+            err_console.print(f"⚠ {e}", style="yellow", markup=False)
     except Exception:
         sesion = {}
     console.print(f"  Active group:      {sesion.get('active_group') or '—'}")
@@ -500,6 +515,47 @@ def cloud_document_edges(document_code: str, neighbor_limit: int):
     _emit_json(_v1("GET", f"/v1/documents/{_segment(document_code)}/edges", params={"neighbor_limit": neighbor_limit}))
 
 
+INGESTION_FIELDS = [("Process", "process_code"), ("Status", "status"), ("Document", "document_code"), ("Error", "error")]
+
+
+def _show_ingestion(data: dict, output: str) -> None:
+    _show(data, output, "Public URL ingestion", INGESTION_FIELDS)
+    if data.get("status") == "ERROR":
+        raise SystemExit(2)
+
+
+@cloud_document.command("ingest")
+@click.argument("url")
+@click.option("--workspace", default=None, help="Target workspace; it must be the active one")
+@click.option("--idempotency-key", default=None,
+              help="Repeat a key to get the same ingestion back; use a new one to refresh the URL. Default: a new key")
+@click.option("-o", "--output", type=OUTPUT_TABLE, default="table")
+def cloud_document_ingest(url: str, workspace: str | None, idempotency_key: str | None, output: str):
+    """Download and ingest one document that anyone can open at its public HTTPS URL.
+
+    It declares the document public for its AI preparation; the indexed copy stays in your workspace. The URL is
+    not refreshed on its own. Needs document upload permission."""
+    key = (idempotency_key or "").strip() or str(uuid.uuid4())
+    if not idempotency_key:
+        # Before the request: if the connection drops, the same key repeats it without ingesting twice.
+        click.echo(f"Idempotency key: {key}", err=True)
+    body = {"url": url, "idempotency_key": key}
+    if workspace:
+        body["workspace_code"] = workspace
+    data = _v1("POST", "/v1/documents/public-url", body=body)
+    _show_ingestion(data, output)
+    if output == "table" and data.get("status") in ("PENDING", "IN_PROGRESS"):
+        click.echo(f"Track it: ragfly cloud document ingest-status {data.get('process_code')}", err=True)
+
+
+@cloud_document.command("ingest-status")
+@click.argument("process_code")
+@click.option("-o", "--output", type=OUTPUT_TABLE, default="table")
+def cloud_document_ingest_status(process_code: str, output: str):
+    """Status of an earlier `document ingest`, without fetching the URL again."""
+    _show_ingestion(_v1("GET", f"/v1/documents/public-url/{_segment(process_code)}"), output)
+
+
 # ── cloud collection ──────────────────────────────────────────────────────────────
 
 @cloud.group("collection")
@@ -533,6 +589,41 @@ def cloud_collection_show(collection_id: int, document_limit: int, output: str):
         ("Documents", "total_documents"), ("Created", "created_at"),
     ])
     _table("Documents", data.get("documents") or [], [("Code", "code"), ("Name", "name"), ("Status", "status")])
+
+
+@cloud_collection.command("from-search")
+@click.argument("query", nargs=-1, required=True)
+@click.option("--name", default=None, help="Name of the collection (generated when empty)")
+@click.option("--max-documents", type=click.IntRange(1, 200), default=100, show_default=True)
+@click.option("--type", "collection_type", type=click.Choice(["TEMPORARY", "SAVED"]), default="SAVED", show_default=True)
+@click.option("--collection", "collection_id", type=int, default=None, help="Search only inside this collection")
+@click.option("--filter", "filter_json", default=None, help="Structured filter as JSON, @file or - (as in `cloud search`)")
+@click.option("--location", "location_code", default=None, help="Search only this visible folder and its subfolders")
+@click.option("-o", "--output", type=OUTPUT_TABLE, default="table")
+def cloud_collection_from_search(query: tuple[str, ...], name: str | None, max_documents: int, collection_type: str,
+                                 collection_id: int | None, filter_json: str | None, location_code: str | None,
+                                 output: str):
+    """Run a search over your documents and keep its candidates as a new collection of the active workspace."""
+    text = " ".join(query).strip()
+    if not text:
+        raise click.UsageError("The query cannot be empty.")
+    body = {"query": text, "max_documents": max_documents, "collection_type": collection_type}
+    if name:
+        body["name"] = name
+    if collection_id is not None:
+        body["collection_id"] = collection_id
+    if filter_json:
+        body["filter"] = _json_argument(filter_json, "--filter")
+    if location_code:
+        body["location_code"] = location_code
+    data = _v1("POST", "/v1/collections/from-search", body=body, timeout=SEARCH_TIMEOUT)
+    if output == "json":
+        _emit_json(data)
+    elif not data.get("created"):
+        console.print("[yellow]No results: no collection was created.[/yellow]")
+    else:
+        _fields("New collection", data.get("collection") or {}, [
+            ("ID", "collection_id"), ("Name", "name"), ("Type", "type"), ("Documents", "total_documents")])
 
 
 @cloud_collection.command("compose")
@@ -772,6 +863,25 @@ def cloud_destinations(output: str):
                                   ("Enabled", "enabled")])
 
 
+@cloud.command("answering-guide")
+@click.option("--module", type=click.Choice(["private", "regulation"]), default=None,
+              help="regulation: a published corpus; private: your own documents. Default: what your searches read")
+@click.option("--country", default=None, help="Country of the published corpus, ISO alpha-2 (with --module regulation)")
+@click.option("--workspace", default=None, help="Workspace whose instructions to include (default: the active one)")
+@click.option("-o", "--output", type=click.Choice(["text", "json"]), default="text")
+def cloud_answering_guide(module: str | None, country: str | None, workspace: str | None, output: str):
+    """How to answer from a corpus with your own model after `cloud search`.
+
+    Give it to your agent once per workspace, before its first answer."""
+    destino = _destination(module, country, workspace, None)
+    params = destino or {"module": module, "workspace_code": workspace}
+    data = _v1("GET", "/v1/answering-guide", params=params)
+    if output == "json":
+        _emit_json(data)
+    else:
+        click.echo(data.get("guide") or "")
+
+
 @cloud.command("search")
 @click.argument("query", nargs=-1, required=True)
 @click.option("--limit", type=int, default=10, show_default=True)
@@ -805,7 +915,7 @@ def cloud_search(query: tuple[str, ...], limit: int, min_similarity: float, work
         body["filter"] = _json_argument(filter_json, "--filter")
     if location_code:
         body["location_code"] = location_code
-    data = _v1("POST", "/v1/documents/search", body=body)
+    data = _v1("POST", "/v1/documents/search", body=body, timeout=SEARCH_TIMEOUT)
     if output == "json":
         _emit_json(data)
         return
@@ -813,13 +923,75 @@ def cloud_search(query: tuple[str, ...], limit: int, min_similarity: float, work
     if not rows:
         console.print("[yellow]No results.[/yellow]")
         return
-    _table(f"Search: {text[:60]}", rows, [("Code", "code"), ("Document", "name"),
-                                          ("Similarity", "max_similarity"), ("Fragment", "fragment")])
+    columns = [("Code", "code"), ("Document", "name"), ("Similarity", "max_similarity"), ("Fragment", "fragment")]
+    if any(row.get("validity") for row in rows):
+        # A published corpus also returns texts that are no longer in force: the table has to say which.
+        for row in rows:
+            row["validity_status"] = (row.get("validity") or {}).get("status")
+        columns.insert(2, ("Validity", "validity_status"))
+    _table(f"Search: {text[:60]}", rows, columns)
 
 
 @cloud.group("chat")
 def cloud_chat():
     """Ask your documents (RAG)."""
+
+
+ANSWER_POLL_SECONDS = 3
+WAIT_OPTION = click.option(
+    "--wait", "wait", type=click.IntRange(min=0), default=300, show_default=True, metavar="SECONDS",
+    help="How long to wait for an answer that is still being generated. 0: do not wait")
+
+
+def _wait_for_answer(data: dict, wait: int) -> dict:
+    """Read the answer of a conversation until it stops being IN_PROGRESS or `wait` seconds pass.
+
+    `POST /v1/ask` holds the connection for about 25 s and then answers IN_PROGRESS; the answer keeps being
+    generated and reading it does not use quota again. A read that fails on the network is tried again."""
+    from .cloud_commands import CloudError, cloud_request
+
+    conversation_id = data.get("conversation_id")
+    if data.get("status") != "IN_PROGRESS" or not wait:
+        return data
+    click.echo(f"Still being generated (conversation #{conversation_id}); waiting up to {wait} s…", err=True)
+    deadline = time.monotonic() + wait
+    try:
+        while data.get("status") == "IN_PROGRESS":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(ANSWER_POLL_SECONDS, remaining))
+            try:
+                data = cloud_request("GET", f"/v1/conversations/{conversation_id}/answer") or data
+            except CloudError as exc:
+                if exc.exit_code == 1:  # the server refused it: asking again will not change that
+                    err_console.print(f"✗ {exc}", style="red", markup=False)
+                    raise SystemExit(1)
+    except KeyboardInterrupt:
+        click.echo(f"\nRead it later: ragfly cloud chat answer {conversation_id}", err=True)
+        raise SystemExit(130)
+    return data
+
+
+def _show_answer(data: dict, output: str, wait: int) -> None:
+    """Print an answer. Exit code 2 when there is none: it failed, or it did not arrive within --wait."""
+    conversation_id, status = data.get("conversation_id"), data.get("status")
+    if output == "json":
+        _emit_json(data)
+    elif data.get("answer"):
+        click.echo(data["answer"])
+        console.print(f"[dim]Conversation #{conversation_id}[/dim]")
+    if status == "IN_PROGRESS":
+        click.echo(f"The answer is still being generated. Read it later, at no extra quota: "
+                   f"ragfly cloud chat answer {conversation_id}", err=True)
+        if wait:
+            raise SystemExit(2)
+    elif status == "FAILED":
+        click.echo(f"The answer of conversation #{conversation_id} was not generated. Ask again.", err=True)
+        raise SystemExit(2)
+    elif status == "NO_QUESTION":
+        click.echo(f"Conversation #{conversation_id} has no question yet.", err=True)
+        raise SystemExit(1)
 
 
 @cloud_chat.command("ask")
@@ -832,12 +1004,15 @@ def cloud_chat():
               help="Answer only from this visible folder and its subfolders (this request only)")
 @click.option("--workspace", default=None, help="Regulatory area of the country (with --module regulation)")
 @_destination_options
+@WAIT_OPTION
 @click.option("-o", "--output", type=click.Choice(["text", "json"]), default="text")
 def cloud_chat_ask(message: tuple[str, ...], function_code: str, conversation_id: int | None, mode: str | None,
                    location_code: str | None, workspace: str | None, module: str | None, country: str | None,
-                   area: str | None, output: str):
+                   area: str | None, wait: int, output: str):
     """Ask a question. Creates a conversation unless --conversation is given. With --module regulation the
-    answer comes from that country's published corpus and the conversation stays bound to it."""
+    answer comes from that country's published corpus and the conversation stays bound to it.
+
+    A long answer is waited for (--wait). If it does not arrive in time, read it with `chat answer`."""
     question = " ".join(message).strip()
     if not question:
         raise click.UsageError("The message cannot be empty.")
@@ -853,12 +1028,16 @@ def cloud_chat_ask(message: tuple[str, ...], function_code: str, conversation_id
         body["mode"] = mode
     if location_code:
         body["location_code"] = location_code
-    data = _v1("POST", "/v1/ask", body=body)
-    if output == "json":
-        _emit_json(data)
-        return
-    click.echo(data.get("answer", ""))
-    console.print(f"[dim]Conversation #{data.get('conversation_id')}[/dim]")
+    _show_answer(_wait_for_answer(_v1("POST", "/v1/ask", body=body), wait), output, wait)
+
+
+@cloud_chat.command("answer")
+@click.argument("conversation_id", type=int)
+@WAIT_OPTION
+@click.option("-o", "--output", type=click.Choice(["text", "json"]), default="text")
+def cloud_chat_answer(conversation_id: int, wait: int, output: str):
+    """Read the answer to the last question of a conversation. It does not use quota again."""
+    _show_answer(_wait_for_answer(_v1("GET", f"/v1/conversations/{conversation_id}/answer"), wait), output, wait)
 
 
 # ── cloud agent ──────────────────────────────────────────────────────────────
