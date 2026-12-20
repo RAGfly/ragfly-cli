@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0 — 2026-12-20
+
+- `--module information --corpus UNIV` reads public information from INFOfly in `cloud search`, `cloud chat ask` and `cloud answering-guide`, with `--workspace` to narrow it. Without `--corpus`, the only one you can read is used. It requires a subscription to INFOfly with the same account and uses your RAGfly quota. Requires a RAGfly Cloud that serves it (from 2026-12-20).
+- `cloud destinations` shows the corpus of information next to the countries of regulation.
+
 ## 2.2.0 — 2026-12-06
 
 - `cloud chat ask` waits for long answers. The server answers `IN_PROGRESS` after about 25 seconds and keeps generating; earlier versions printed a blank line. `--wait SECONDS` sets how long to wait (default 300; `0` does not wait after those 25 seconds). Exit code 2 when the answer failed or did not arrive in time.

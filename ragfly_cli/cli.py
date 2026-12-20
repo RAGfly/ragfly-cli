@@ -813,16 +813,28 @@ def cloud_function_show(function_code: str, output: str):
     _table("Operations", data.get("operations") or [], [("Code", "code"), ("Kind", "kind")])
 
 
-def _destination(module: str | None, country: str | None, workspace: str | None, area: str | None) -> dict | None:
-    """`destination` of /v1 from the CLI options. Only `--module regulation` reads a published corpus."""
+def _destination(module: str | None, country: str | None, workspace: str | None, area: str | None,
+                 corpus: str | None = None) -> dict | None:
+    """`destination` of /v1 from the CLI options. `--module regulation` (by country) and `--module information`
+    (by corpus) read a published corpus."""
     if not module or module == "private":
-        if country or area:
-            raise click.UsageError("--country and --area need --module regulation.")
+        if country or area or corpus:
+            raise click.UsageError("--country, --corpus and --area need --module regulation or information.")
         return None
-    if not country:
-        raise click.UsageError("--module regulation needs --country, e.g. --country CL.")
     if area and not workspace:
         raise click.UsageError("--area needs --workspace.")
+    if module == "information":
+        if country:
+            raise click.UsageError("--module information goes by --corpus, not --country.")
+        destino = {"module": "information"}
+        for clave, valor in (("corpus", corpus and corpus.upper()), ("workspace_code", workspace), ("area_code", area)):
+            if valor:
+                destino[clave] = valor
+        return destino
+    if corpus:
+        raise click.UsageError("--corpus needs --module information.")
+    if not country:
+        raise click.UsageError("--module regulation needs --country, e.g. --country CL.")
     destino = {"module": "regulation", "country": country.upper()}
     if workspace:
         destino["workspace_code"] = workspace
@@ -831,11 +843,16 @@ def _destination(module: str | None, country: str | None, workspace: str | None,
     return destino
 
 
+MODULES = click.Choice(["private", "regulation", "information"])
+CORPUS_OPTION = click.option("--corpus", default=None,
+                             help="Corpus code (with --module information). Default: the only one you can read")
 _DESTINATION_OPTIONS = [
-    click.option("--module", type=click.Choice(["private", "regulation"]), default=None,
-                 help="regulation: read a published corpus (see `ragfly cloud destinations`) instead of your documents"),
+    click.option("--module", type=MODULES, default=None,
+                 help="regulation or information: read a published corpus (see `ragfly cloud destinations`) "
+                      "instead of your documents"),
     click.option("--country", default=None, help="Country of the published corpus, ISO alpha-2 (with --module regulation)"),
-    click.option("--area", default=None, help="Supervisor within --workspace (with --module regulation)"),
+    CORPUS_OPTION,
+    click.option("--area", default=None, help="Area within --workspace (with a published corpus)"),
 ]
 
 
@@ -848,32 +865,35 @@ def _destination_options(func):
 @cloud.command("destinations")
 @click.option("-o", "--output", type=OUTPUT_TABLE, default="table")
 def cloud_destinations(output: str):
-    """Published corpora you can read with --module regulation, and whether your organization may."""
+    """Published corpora you can read with --module regulation or information, and whether you may."""
     data = _v1("GET", "/v1/destinations")
     if output == "json":
         _emit_json(data)
         return
-    rows = [{"country": d.get("country"), "module": d.get("module"),
+    rows = [{"country": d.get("country") or d.get("corpus"), "module": d.get("module"),
              "workspaces": ", ".join(w.get("workspace_code") or "" for w in d.get("workspaces") or []),
              "enabled": "yes" if d.get("enabled") else "no"} for d in data.get("destinations") or []]
     if not rows:
         console.print("[yellow]No published corpora.[/yellow]")
         return
-    _table("Destinations", rows, [("Country", "country"), ("Module", "module"), ("Workspaces", "workspaces"),
+    _table("Destinations", rows, [("Country / corpus", "country"), ("Module", "module"), ("Workspaces", "workspaces"),
                                   ("Enabled", "enabled")])
 
 
 @cloud.command("answering-guide")
-@click.option("--module", type=click.Choice(["private", "regulation"]), default=None,
-              help="regulation: a published corpus; private: your own documents. Default: what your searches read")
+@click.option("--module", type=MODULES, default=None,
+              help="regulation or information: a published corpus; private: your own documents. "
+                   "Default: what your searches read")
 @click.option("--country", default=None, help="Country of the published corpus, ISO alpha-2 (with --module regulation)")
+@CORPUS_OPTION
 @click.option("--workspace", default=None, help="Workspace whose instructions to include (default: the active one)")
 @click.option("-o", "--output", type=click.Choice(["text", "json"]), default="text")
-def cloud_answering_guide(module: str | None, country: str | None, workspace: str | None, output: str):
+def cloud_answering_guide(module: str | None, country: str | None, corpus: str | None, workspace: str | None,
+                          output: str):
     """How to answer from a corpus with your own model after `cloud search`.
 
     Give it to your agent once per workspace, before its first answer."""
-    destino = _destination(module, country, workspace, None)
+    destino = _destination(module, country, workspace, None, corpus)
     params = destino or {"module": module, "workspace_code": workspace}
     data = _v1("GET", "/v1/answering-guide", params=params)
     if output == "json":
@@ -896,15 +916,16 @@ def cloud_answering_guide(module: str | None, country: str | None, workspace: st
 @click.option("-o", "--output", type=OUTPUT_TABLE, default="table")
 def cloud_search(query: tuple[str, ...], limit: int, min_similarity: float, workspace: str | None,
                  collection_id: int | None, filter_json: str | None, location_code: str | None,
-                 module: str | None, country: str | None, area: str | None, output: str):
-    """Semantic search over the group's vectorized documents, or a published corpus with --module regulation."""
+                 module: str | None, country: str | None, corpus: str | None, area: str | None, output: str):
+    """Semantic search over the group's vectorized documents, or a published corpus with --module regulation or
+    information."""
     text = " ".join(query).strip()
     if not text:
         raise click.UsageError("The query cannot be empty.")
     body = {"query": text, "limit": limit, "min_similarity": min_similarity}
-    destino = _destination(module, country, workspace, area)
+    destino = _destination(module, country, workspace, area, corpus)
     if destino:
-        # With a destination, --workspace is a regulatory area of that country, not one of yours.
+        # With a destination, --workspace is a workspace of that corpus, not one of yours.
         body["destination"] = destino
         workspace = None
     if workspace:
@@ -1002,24 +1023,24 @@ def _show_answer(data: dict, output: str, wait: int) -> None:
               help="help: answer questions about RAGfly itself (how to use or integrate it), without links to web screens")
 @click.option("--location", "location_code", default=None,
               help="Answer only from this visible folder and its subfolders (this request only)")
-@click.option("--workspace", default=None, help="Regulatory area of the country (with --module regulation)")
+@click.option("--workspace", default=None, help="Workspace of the published corpus (with --module regulation or information)")
 @_destination_options
 @WAIT_OPTION
 @click.option("-o", "--output", type=click.Choice(["text", "json"]), default="text")
 def cloud_chat_ask(message: tuple[str, ...], function_code: str, conversation_id: int | None, mode: str | None,
                    location_code: str | None, workspace: str | None, module: str | None, country: str | None,
-                   area: str | None, wait: int, output: str):
-    """Ask a question. Creates a conversation unless --conversation is given. With --module regulation the
-    answer comes from that country's published corpus and the conversation stays bound to it.
+                   corpus: str | None, area: str | None, wait: int, output: str):
+    """Ask a question. Creates a conversation unless --conversation is given. With --module regulation or
+    information the answer comes from that published corpus and the conversation stays bound to it.
 
     A long answer is waited for (--wait). If it does not arrive in time, read it with `chat answer`."""
     question = " ".join(message).strip()
     if not question:
         raise click.UsageError("The message cannot be empty.")
-    if workspace and module != "regulation":
-        raise click.UsageError("--workspace on ask needs --module regulation.")
+    if workspace and module not in ("regulation", "information"):
+        raise click.UsageError("--workspace on ask needs --module regulation or information.")
     body = {"question": question, "function_code": function_code}
-    destino = _destination(module, country, workspace, area)
+    destino = _destination(module, country, workspace, area, corpus)
     if destino:
         body["destination"] = destino
     if conversation_id:

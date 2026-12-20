@@ -124,6 +124,7 @@ ragfly cloud destinations                                            # what you 
 ragfly cloud answering-guide --module regulation --country CL        # give it to your own model
 ragfly cloud search "board quorum" --module regulation --country CL -o json
 ragfly cloud chat ask "What quorum does a board need?" --module regulation --country CL
+ragfly cloud search "nursing admission requirements" --module information --corpus UNIV --workspace UDD
 ```
 
 ### Documents from a public URL, and a search kept as a collection

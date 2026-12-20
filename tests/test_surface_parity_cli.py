@@ -153,3 +153,21 @@ def test_ask_with_destination_and_destinations(wire):
 def test_regulation_without_country_is_a_usage_error(wire):
     result = CliRunner().invoke(app, ["cloud", "search", "x", "--module", "regulation"])
     assert result.exit_code != 0 and "--country" in result.output
+
+
+def test_information_goes_by_corpus(wire):
+    result = CliRunner().invoke(app, ["cloud", "search", "admission", "--module", "information", "--corpus", "univ",
+                                      "--workspace", "UDD"])
+    assert result.exit_code == 0, result.output
+    assert wire.calls[0]["json"]["destination"] == {"module": "information", "corpus": "UNIV", "workspace_code": "UDD"}
+    result = CliRunner().invoke(app, ["cloud", "chat", "ask", "which", "career?", "--module", "information"])
+    assert result.exit_code == 0, result.output
+    assert wire.calls[-1]["json"]["destination"] == {"module": "information"}
+
+
+def test_information_does_not_take_country_and_corpus_needs_it(wire):
+    assert CliRunner().invoke(app, ["cloud", "search", "x", "--module", "information", "--country", "CL"]).exit_code != 0
+    assert CliRunner().invoke(app, ["cloud", "search", "x", "--module", "regulation", "--country", "CL",
+                                    "--corpus", "UNIV"]).exit_code != 0
+    assert CliRunner().invoke(app, ["cloud", "search", "x", "--corpus", "UNIV"]).exit_code != 0
+    assert not wire.calls

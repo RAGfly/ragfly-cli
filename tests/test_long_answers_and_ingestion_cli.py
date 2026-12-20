@@ -152,3 +152,10 @@ def test_searches_wait_longer_than_the_server(wire):
     run("cloud", "search", "x")
     run("cloud", "collection", "from-search", "x")
     assert [c["timeout"] for c in wire.calls] == [190, 190]
+
+
+def test_answering_guide_of_information(wire):
+    wire.replies = [{"application": "INFOfly", "guide": "Name the university.", "answer_check": "Check."}]
+    result = run("cloud", "answering-guide", "--module", "information", "--corpus", "UNIV", "--workspace", "UDD")
+    assert result.exit_code == 0, result.output
+    assert wire.calls[0]["params"] == {"module": "information", "corpus": "UNIV", "workspace_code": "UDD"}
